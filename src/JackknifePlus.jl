@@ -13,21 +13,26 @@ struct JackknifePlusOLS{T<:AbstractFloat}
     X_train::Matrix{T}              # Training the design matrix (n x p)
     residuals_loo::Vector{T}        # Absolute LOO residuals (n,)
     weighted_errors::Vector{T}      # (y - y_hat) ./ (1 - h_ii) (n,)
+    leverage::Vector{T} # leverage values for training
     n::Int
     p::Int
+    fit_intercept::Bool # track model intercept use
 end
 
 # Following function, fit_jackknife_plus, fits a fast OLS Jackknife+ estimator in O(np^2 + p^3)
 # time using closed-form rank-1 Sherman-Morrison updates
 
-function fit_jackknife_plus(X::AbstractMatrix{T}, y::AbstractVector;
-                            fit_intercept::Bool = true) where {T<:AbstractFloat}
+function fit_jackknife_plus(X::AbstractMatrix, y::AbstractVector;
+                            fit_intercept::Bool = true)
+    # compute T once + allow for non-float matrix
+    T = float(promote_type(eltype(X), eltype(y)))
     n, p_raw = size(X)
-    @assert n == length(y)                              # both x and y must match
-    @assert n > (p_raw + (fit_intercept ? 1 : 0))       # sample size must exceed number of features
+    # both x and y must match
+    n == length(y) || throw(DimensionMismatch("X has $n rows but y has $(length(y))"))
+    n > p_raw + (fit_intercept ? 1 : 0) || throw(ArgumentError("need n > number of columns"))
 
     # Augment design matrix with bias column if requested
-    X_mat = fit_intercept ? hcat(ones(T,n), X) : Matrix{T}(X)
+    X_mat = fit_intercept ? hcat(ones(T, n), Matrix{T}(X)) : Matrix{T}(X)
     p = size(X_mat, 2)
 
     # Compute (X'X)^(-1) via Cholesky decomposition for numerical stability
@@ -36,6 +41,7 @@ function fit_jackknife_plus(X::AbstractMatrix{T}, y::AbstractVector;
     XtX_inv = Matrix{T}(chol \ I(p))
 
     # OLS fit
+    y = T.(y) # explicit to keep Float32 type in beta
     beta = XtX_inv * (X_mat' * y)
     y_hat = X_mat * beta
 
@@ -46,29 +52,39 @@ function fit_jackknife_plus(X::AbstractMatrix{T}, y::AbstractVector;
     @inbounds for i in 1:n
         xi = view(X_mat, i, :)
         h[i] = dot(xi, XtX_inv * xi)
-        @assert h[i] < 1.0
     end
+    # check leverage guards after the loop vs assertion inside
+    maximum(h) < 1 - sqrt(eps(T)) || throw(ArgumentError("leverage ~ 1; LOO fit undefined"))
 
     # Closed-form LOO residuals and weighted error vectors
     raw_res = y .- y_hat
-    denom = 1.0 .- h
+    denom = one(T) .- h # use one(T) vs literal 1.0 to avoid Float64 promotion
     weighted_errors = raw_res ./ denom
     residuals_loo = abs.(weighted_errors)
 
-    return JackknifePlusOLS{T}(beta, XtX_inv, X_mat, residuals_loo, weighted_errors,n , p)
+    return JackknifePlusOLS{T}(beta, XtX_inv, X_mat, residuals_loo, weighted_errors, h, n, p, fit_intercept)
+end
+
+# order-statistic indices for both prediction fx - from Barber et al. (2021)
+function _quantile_indices(n::Int, alpha::Real)
+    # guard against float-point error with 1e-9
+    k_lo = floor(Int, alpha * (n + 1) + 1e-9)
+    k_hi = ceil(Int, (1 - alpha) * (n + 1) - 1e-9) 
+    return k_lo, k_hi
 end
 
 # Following function, predict_intervals, calculates (1 - alpha) predicition intervals for X_test
 # via exact discrete quantiles of augmented LOO candidates
 
-function predict_intervals(model::JackknifePlusOLS{T}, X_test::AbstractMatrix{T};
-                            alpha::T = 0.10) where {T<:AbstractFloat}
+function predict_intervals(model::JackknifePlusOLS{T}, X_test::AbstractMatrix;
+                           alpha::Real = 0.10) where {T<:AbstractFloat}
     m = size(X_test, 1)
 
     # Handle intercept mathcing training data
-    has_intercept = (model.p == size(X_test, 2) + 1)
-    X_eval = has_intercept ? hcat(ones(T, m), X_test) : Matrix{T}(X_test)
-    @assert size(X_eval, 2) == model.p          # Feature dimension mismatch
+    # use stored flag vs inferring the intercept from column count
+    # The inference would silently accept a test matrix with the wrong number of columns.
+    X_eval = model.fit_intercept ? hcat(ones(T, m), Matrix{T}(X_test)) : Matrix{T}(X_test)
+    size(X_eval, 2) == model.p || throw(DimensionMismatch("feature count mismatch"))
 
     # Model prediction on test points
     y_full_test = X_eval * model.beta
@@ -86,34 +102,38 @@ function predict_intervals(model::JackknifePlusOLS{T}, X_test::AbstractMatrix{T}
     upper_cands = loo_preds .+ model.residuals_loo
 
     # Discrete quantile index selection (Barber et al. (2021))
-    k_lower = max(1, Int(ceil(alpha * (model.n + 1))))
-    k_upper = min(model.n, Int(ceil((1.0 - alpha) * (model.n + 1))))
+    k_lower, k_upper = _quantile_indices(model.n, alpha)
 
     intervals = Matrix{T}(undef, m, 2)
 
     @inbounds for j in 1:m
         sort!(view(lower_cands, :, j))
         sort!(view(upper_cands, :, j))
-
-        intervals[j, 1] = lower_cands[k_lower, j]
-        intervals[j, 2] = upper_cands[k_upper, j]
+        # any index outside 1..n gives an infinite bound
+        # The old max(1, ...)/min(n, ...) clamps returned a finite interval that under-covers.
+        intervals[j, 1] = k_lower >= 1 ? lower_cands[k_lower, j] : T(-Inf)
+        intervals[j, 2] = k_upper <= model.n ? upper_cands[k_upper, j] : T(Inf)
     end
 
     return intervals
 end
 
-# Native O(n^2 * p) LOO refitting for testing and verification benchmarks
+# Native O(n^2 * p^2) LOO refitting for testing and verification benchmarks
 
-function predict_naive_loo(X_train::Matrix{Float64}, y_train::Vector{Float64},
-                            X_test::Matrix{Float64}; alpha::Float64 = 0.10)
+function predict_naive_loo(X_train::AbstractMatrix, y_train::AbstractVector,
+                           X_test::AbstractMatrix; alpha::Real = 0.10,
+                           fit_intercept::Bool = true)
+    T = float(promote_type(eltype(X_train), eltype(y_train)))
     n = size(X_train, 1)
     m = size(X_test, 1)
 
-    X_tr = hcat(ones(n), X_train)
-    X_te = hcat(ones(m), X_test)
+    # ensure consistent type promotion for training and test matrices
+    X_tr = fit_intercept ? hcat(ones(T, n), Matrix{T}(X_train)) : Matrix{T}(X_train)
+    X_te = fit_intercept ? hcat(ones(T, m), Matrix{T}(X_test)) : Matrix{T}(X_test)
+    y_train = T.(y_train)
 
-    loo_residuals = zeros(n)
-    loo_preds = zeros(n, m)
+    loo_residuals = zeros(T, n)
+    loo_preds = zeros(T, n, m)
 
     for i in 1:n
         mask = [k != i for k in 1:n]
@@ -126,8 +146,14 @@ function predict_naive_loo(X_train::Matrix{Float64}, y_train::Vector{Float64},
     lower_cands = loo_preds .- loo_residuals
     upper_cands = loo_preds .+ loo_residuals
 
-    k_lower = max(1, Int(ceil(alpha * (n + 1))))
-    k_upper = min(n, Int(ceil((1.0 - alpha) * (n + 1))))
+    # use the corrected indices
+    k_lower, k_upper = _quantile_indices(n, alpha)
+    intervals = Matrix{T}(undef, m, 2)
+    for j in 1:m
+        intervals[j, 1] = k_lower >= 1 ? sort(lower_cands[:, j])[k_lower] : T(-Inf)
+        intervals[j, 2] = k_upper <= n ? sort(upper_cands[:, j])[k_upper] : T(Inf)
+    end
+    return intervals
 
     intervals = zeros(m, 2)
     for j in 1:m

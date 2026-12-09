@@ -70,3 +70,25 @@ using .JackknifePlus
         @test empirical_coverage >= 0.88
     end
 end
+
+# tests for ridge reference extension
+@testset "Ridge reference implementation" begin
+    Random.seed!(28)
+    # mean != 0 for X and y to expose centering errors
+    X  = randn(28, 3) .+ 5
+    y  = X * [1.0, -2.0, 0.5] .+ 10 .+ randn(28)
+    Xt = randn(6, 3) .+ 5
+
+    # when lambda = 0, ridge + free intercept reduces to plain OLS + intercept
+    # verify both independent naive implementations match
+    @test isapprox(
+        predict_naive_ridge(X, y, Xt, 0.0),
+        predict_naive_loo(X, y, Xt);
+        rtol=1e-6
+    )
+
+    # very small n: theory says the bounds are infinite
+    @test all(isinf, predict_naive_ridge(randn(8, 2), randn(8), randn(3, 2), 1.0))
+
+    @test_throws ArgumentError predict_naive_ridge(X, y, Xt, -1.0)
+end

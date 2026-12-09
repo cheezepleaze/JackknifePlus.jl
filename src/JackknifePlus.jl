@@ -2,8 +2,9 @@ module JackknifePlus
 
 using LinearAlgebra
 using Statistics
+include("ridge.jl")
 
-export JackknifePlusOLS, fit_jackknife_plus, predict_intervals, predict_naive_loo
+export JackknifePlusOLS, fit_jackknife_plus, predict_intervals, predict_naive_loo, predict_naive_ridge
 
 # Immutable container storing precomputed quantities for fast LOO inference.
 

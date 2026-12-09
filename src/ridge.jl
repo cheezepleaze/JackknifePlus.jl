@@ -123,7 +123,7 @@ function _loo_quantities(model::RidgeSVD{T}, lambda::Real) where {T}
 
     # prevent LOO division by 0 when lambda == 0 and p ≥ n and leverage scores approach 1
     maximum(h) < 1 - sqrt(eps(T)) ||
-        throw(ArgumentError("a leverage score is ~1; use lambda > 0 (p = m$(model.p), n = $(model.n))"))
+        throw(ArgumentError("a leverage score is ~1; use lambda > 0 (p = $(model.p), n = $(model.n))"))
 
     # Sherman–Morrison to compute LOO errors from residuals + leverage scores without refitting
     w = (model.y .- yhat) ./ (one(T) .- h)
@@ -193,8 +193,8 @@ function _ridge_intervals(model::RidgeSVD{T}, Z::Matrix{T}, lambda::Real,
             end
 
             # extract only the required order statistics vs full sorting of bounds
-            out[j, 1] = k_lo >= 1 ? partialsort!(lower, k_lower) : T(-Inf)
-            out[j, 2] = k_hi <= n ? partialsort!(upper, k_upper) : T(Inf)
+            out[j, 1] = k_lower >= 1 ? partialsort!(lower, k_lower) : T(-Inf)
+            out[j, 2] = k_upper <= n ? partialsort!(upper, k_upper) : T(Inf)
         end
     end
 
@@ -217,7 +217,7 @@ function predict_intervals_ridge(model::RidgeSVD{T}, X_test::AbstractMatrix, lam
 
     Z = _project(model, X_test)
 
-    return _ridge_intervals(model, _project(model, X_test), lambda, alpha, chunk)
+    return _ridge_intervals(model, Z, lambda, alpha, chunk)
 end
 
 """
@@ -231,6 +231,7 @@ function predict_intervals_ridge_path(model::RidgeSVD{T}, X_test::AbstractMatrix
                                       lambdas::AbstractVector{<:Real};
                                       alpha::Real = 0.1, chunk::Int = 64) where {T}
     _check_alpha(alpha)
+    chunk > 0 || throw(ArgumentError("chunk must be > 0, got $chunk"))
 
     # project test observations once
     Z = _project(model, X_test) # once outside the loop

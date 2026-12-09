@@ -160,17 +160,12 @@ function predict_naive_loo(X_train::AbstractMatrix, y_train::AbstractVector,
     # use the corrected indices
     k_lower, k_upper = _quantile_indices(n, alpha)
     intervals = Matrix{T}(undef, m, 2)
+
     for j in 1:m
         intervals[j, 1] = k_lower >= 1 ? sort(lower_cands[:, j])[k_lower] : T(-Inf)
         intervals[j, 2] = k_upper <= n ? sort(upper_cands[:, j])[k_upper] : T(Inf)
     end
-    return intervals
-
-    intervals = zeros(m, 2)
-    for j in 1:m
-        intervals[j, 1] = sort(lower_cands[:, j])[k_lower]
-        intervals[j, 2] = sort(upper_cands[:, j])[k_upper]
-    end
+    
     return intervals
 end
 

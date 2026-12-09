@@ -219,3 +219,27 @@ function predict_intervals_ridge(model::RidgeSVD{T}, X_test::AbstractMatrix, lam
 
     return _ridge_intervals(model, _project(model, X_test), lambda, alpha, chunk)
 end
+
+"""
+    predict_intervals_ridge_path(model, X_test, lambdas; alpha = 0.1, chunk = 64)
+
+Compute Jackknife+ intervals across ridge regularization strengths. Compute fitted SVD + projections once and reuse across all `lambdas`. 
+
+Caution: Selecting `lambda` based on best resulting intervals using the same training data invalidates the finite-sample guarantee making it no longer exact.
+"""
+function predict_intervals_ridge_path(model::RidgeSVD{T}, X_test::AbstractMatrix,
+                                      lambdas::AbstractVector{<:Real};
+                                      alpha::Real = 0.1, chunk::Int = 64) where {T}
+    _check_alpha(alpha)
+
+    # project test observations once
+    Z = _project(model, X_test) # once outside the loop
+    out = Array{T}(undef, size(Z, 1), 2, length(lambdas))
+
+    # reuse fitted SVD + projected test observations for each penalty
+    for (l, lambda) in enumerate(lambdas)
+        out[:, :, l] = _ridge_intervals(model, Z, lambda, alpha, chunk)
+    end
+
+    return out
+end

@@ -182,3 +182,22 @@ end
     @test_throws ArgumentError predict_intervals_ridge(model, Xt, 1.0; alpha = 1.5)
     @test_throws DimensionMismatch predict_intervals_ridge(model, randn(3, 5), 1.0)
 end
+
+@testset "Ridge path" begin
+    Random.seed!(28)
+
+    X, Xt = randn(40, 3), randn(5, 3)
+    y = X * [1.0, 0.0, -1.0] .+ randn(40)
+    model = fit_ridge_svd(X, y)
+
+    lambdas = [0.01, 0.1, 1.0, 10.0]
+
+    # verify that the path returns one pair of prediction bounds per test observation + regularization strength
+    P = predict_intervals_ridge_path(model, Xt, lambdas)
+    @test size(P) == (5, 2, length(lambdas))
+
+    # each slice should match the corresponding independently evaluated single-lambda prediction intervals
+    for (l, lambda) in enumerate(lambdas)
+        @test P[:, :, l] == predict_intervals_ridge(model, Xt, lambda)
+    end
+end

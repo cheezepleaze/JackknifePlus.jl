@@ -44,3 +44,89 @@ function predict_naive_ridge(X::AbstractMatrix, y::AbstractVector,
     end
     return out
 end
+
+"""
+    RidgeSVD
+
+Store lambda-independent SVD pieces, centering constants, and U^T(y - y). Allows for evaluation of lambda values without refitting. 
+
+Build  with `fit_ridge_svd`.
+"""
+struct RidgeSVD{T<:AbstractFloat}
+    U::Matrix{T}     # n × r left singular vectors of the centered X
+    s::Vector{T}     # r singular values (descending)
+    V::Matrix{T}     # p × r right singular vectors
+    xbar::Vector{T}  # column means of the training X
+    ybar::T          # mean of the training y
+    Uty::Vector{T}   # Uᵀ(y - ȳ), reused for every lambda
+    y::Vector{T}     # training targets (needed for residuals)
+    n::Int
+    p::Int
+end
+
+"""
+    fit_ridge_svd(X, y)
+
+Compute the SVD of the centered design matrix once. Cost is O(n p min(n, p)).
+
+The intercept is not penalized: `X` and `y` are centered with their full-data means and only the slopes are shrunk. Do not add a column of ones to `X`.
+
+Scale features before calling for equal penalization. Ridge is not scale-invariant (unlike OLS). Scaling once on the full training set is a small approximation to strict Jackknife+ symmetry because each leave-one-out fit ideally scales without point i.
+"""
+function fit_ridge_svd(X::AbstractMatrix, y::AbstractVector)
+    T = float(promote_type(eltype(X), eltype(y)))
+    n, p = size(X)
+    n == length(y) || throw(DimensionMismatch("X has $n rows but y has $(length(y))"))
+    n >= 3 || throw(ArgumentError("need at least 3 observations, got $n"))
+
+    Xf, yf = Matrix{T}(X), Vector{T}(y)
+    xbar = vec(mean(Xf, dims = 1))
+    ybar = mean(yf)
+
+    # thin SVD of centered data
+    # center first to decouple intercept from the slopes
+    F = svd(Xf .- xbar')
+    Uty = F.U' * (yf .- ybar)
+
+    return RidgeSVD{T}(F.U, F.S, Matrix(F.V), xbar, ybar, Uty, yf, n, p)
+end
+
+# filter factors for a given lambda
+function _filters(s::AbstractVector{T}, lambda::Real) where {T<:AbstractFloat}
+    lambdaT = T(lambda)
+
+    # ignore near-zero singular values when lambda == 0 to avoid division by zero
+    tol = eps(T) * length(s) * maximum(s)
+
+    f = zeros(T, length(s))
+    d = zeros(T, length(s))
+
+    for k in eachindex(s)
+        if lambdaT > 0 || s[k] > tol
+            den = s[k]^2 + lambdaT
+            f[k] = s[k]^2 / den # shrinks fit along direction k
+            d[k] = s[k] / den # filter for coefficients and test weights
+        end
+    end
+    return f, d
+end
+
+# leverage and signed leave-one-out errors for one lambda
+function _loo_quantities(model::RidgeSVD{T}, lambda::Real) where {T}
+    lambda >= 0 || throw(ArgumentError("lambda must be non-negative, got $lambda"))
+    f, d = _filters(model.s, lambda)
+
+    # compute fitted values from intercept + shrunk SVD projection
+    yhat = model.ybar .+ model.U * (f .* model.Uty)
+    # compute leverage scores + intercept (1/n)
+    h = inv(T(model.n)) .+ (model.U .^ 2) * f
+
+    # prevent LOO division by 0 when lambda == 0 and p ≥ n and leverage scores approach 1
+    maximum(h) < 1 - sqrt(eps(T)) ||
+        throw(ArgumentError("a leverage score is ~1; use lambda > 0 (p = m$(model.p), n = $(model.n))"))
+
+    # Sherman–Morrison to compute LOO errors from residuals + leverage scores without refitting
+    w = (model.y .- yhat) ./ (one(T) .- h)
+
+    return (d = d, h = h, w = w)
+end

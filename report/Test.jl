@@ -84,11 +84,53 @@ end
     @test isapprox(
         predict_naive_ridge(X, y, Xt, 0.0),
         predict_naive_loo(X, y, Xt);
-        rtol=1e-6
+        rtol = 1e-6
     )
 
     # very small n: theory says the bounds are infinite
     @test all(isinf, predict_naive_ridge(randn(8, 2), randn(8), randn(3, 2), 1.0))
 
     @test_throws ArgumentError predict_naive_ridge(X, y, Xt, -1.0)
+end
+
+# signed LOO error for point i computed by refitting without i
+function loo_error_by_refit(X, y, lambda, i)
+    keep = [k for k in axes(X, 1) if k != i]
+    xbar = vec(mean(X[keep, :], dims = 1)); ybar = mean(y[keep])
+    Xc = X[keep, :] .- xbar'
+    beta = (Xc' * Xc + lambda * I) \ (Xc' * (y[keep] .- ybar))
+
+    return y[i] - (ybar + dot(X[i, :] .- xbar, beta))
+end
+
+@testset "RidgeSVD fit, leverage and LOO errors" begin
+    Random.seed!(28)
+
+    X = randn(50, 4) .+ 3
+    y = X * [1.0, -1.0, 2.0, 0.0] .+ 10 .+ randn(50)
+    model = fit_ridge_svd(X, y)
+
+    for lambda in (0.0, 0.5, 20.0)
+        q = JackknifePlus._loo_quantities(model, lambda)
+        f, _ = JackknifePlus._filters(model.s, lambda)
+
+        # verify hat matrix trace == effective dof
+        @test isapprox(sum(q.h), 1 + sum(f))
+
+        # compare Sherman-Morrison LOO shortcut vs explicit LOO refits
+        for i in (1, 17, 50)
+            @test isapprox(q.w[i], loo_error_by_refit(X, y, lambda, i); rtol = 1e-8)
+        end
+    end
+
+    # at lambda == 0: RidgeSVD agree with OLS 
+    ols = fit_jackknife_plus(X, y)
+    q0  = JackknifePlus._loo_quantities(model, 0.0)
+
+    @test isapprox(q0.h, ols.leverage)
+    @test isapprox(q0.w, ols.weighted_errors)
+
+    # reject negative regularization + mismatched training dims
+    @test_throws ArgumentError JackknifePlus._loo_quantities(model, -1.0)
+    @test_throws DimensionMismatch fit_ridge_svd(X, y[1:10])
 end

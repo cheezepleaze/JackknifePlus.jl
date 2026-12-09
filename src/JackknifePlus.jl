@@ -4,7 +4,7 @@ using LinearAlgebra
 using Statistics
 include("ridge.jl")
 
-export JackknifePlusOLS, fit_jackknife_plus, predict_intervals, predict_naive_loo, predict_naive_ridge
+export JackknifePlusOLS, fit_jackknife_plus, predict_intervals, predict_naive_loo, predict_naive_ridge, RidgeSVD, fit_ridge_svd
 
 # Immutable container storing precomputed quantities for fast LOO inference.
 

@@ -1,0 +1,2 @@
+n_sub,p,eval_test_size,alpha,empirical_coverage,mean_width,t_fit_sec,t_pred_sec,t_naive_sec,t_fast_sec,speedup,est_full_naive_hours
+1000,90,2000,0.1,0.8805,29.49085326034818,4.078992346,122.940386758,3.647316709,0.003987259,914.7428619510296,217.85787558637983

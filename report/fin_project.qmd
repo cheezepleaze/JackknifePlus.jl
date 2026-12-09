@@ -3,41 +3,46 @@ title: "Jackknife+ Predictive Inference: Implementation & Benchmarking"
 author: Saulo Bosquez & Adrian Muli
 engine: Julia
 julia:
-   exeflags: ["--project=."]
+   exeflags: ["--project=.."]
 ---
 
 ## Overview
 
-This report runs the **Jackknife+ Predictive Inference** project end-to-end in Julia (based on Barber et al., 2021). It executes your scripts in order:
+This report presents the implementation, validation, and scaling benchmarks for **Jackknife+** predictive inference (Barber et al., 2021) in `JackknifePlus.jl`. Rather than relying on parametric error assumptions or asymptotic normality, Jackknife+ aggregates leave-one-out (LOO) predictions and residuals to guarantee a non-asymptotic coverage floor of at least $1 - 2\alpha$ under exchangeability.
 
-1. **`JackknifePlus.jl`**: Loads the fast rank-1 OLS leave-one-out implementation.
-2. **`Test.jl`**: Verifies mathematical accuracy against naive refitting and checks empirical coverage.
-3. **`BenchmarkTools.jl`**: Measures runtime speedups across small-to-medium synthetic datasets.
-4. **`benchmark_msd.jl`**: Evaluates predictive intervals and scaling on the `YearPredictionMSD` dataset.
+The analysis is structured around:
+
+1. **Closed-form rank-1 OLS LOO (`JackknifePlus.jl`):** Uses leverage scores $h_{ii}$ and Sherman-Morrison rank-1 updates to evaluate LOO residuals and intervals in $O(np^2 + p^3)$ rather than $O(n^2p^2)$ naive refitting.
+2. **Correctness & coverage verification:** Checks numerical equivalence against explicit LOO refitting and verifies empirical coverage against nominal $(1 - \alpha)$ and theoretical $(1 - 2\alpha)$ bounds.
+3. **Synthetic & `YearPredictionMSD` scaling:** Measures runtime scaling across sample sizes $n$ and evaluates predictive intervals and leverage behavior on `YearPredictionMSD`.
 
 ---
 
 ## 1. Load Core Module
 
 ```{julia}
+using CSV
+using DataFrames
 using LinearAlgebra
-using Statistics
+using Plots
 using Random
+using Statistics
 using Test
 
-include("JackknifePlus.jl")
+# bring in JK+
+if !@isdefined(JackknifePlus)
+    include(joinpath(@__DIR__, "..", "src", "JackknifePlus.jl"))
+end
 using .JackknifePlus
 
-println("JackknifePlus module loaded successfully.")
+Random.seed!(28)
+
+include(joinpath(@__DIR__, "Test.jl"))
+
+println("JackknifePlus module and test suite loaded successfully.")
 ```
 
 ```{julia}
-include("Test.jl")
-```
-
-```{julia}
-using Plots
-
 # Collect benchmark results across sample sizes
 ns = [50, 100, 200, 400, 800]
 p, m = 5, 20
@@ -78,10 +83,6 @@ plot!(ns, times_fast,
     marker = :diamond,
     linewidth = 2
 )
-```
-
-```{julia}
-include("BenchmarkTools.jl")
 ```
 
 ```{julia}

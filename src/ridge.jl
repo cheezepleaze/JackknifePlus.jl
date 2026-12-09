@@ -130,3 +130,92 @@ function _loo_quantities(model::RidgeSVD{T}, lambda::Real) where {T}
 
     return (d = d, h = h, w = w)
 end
+
+# require a valid miscoverage level for the JK+ interval
+_check_alpha(alpha) = 0 < alpha < 1 ||
+    throw(ArgumentError("alpha must be in (0, 1), got $alpha"))
+
+
+"""
+    _project(model, X_test)
+
+Project test observations onto the right singular-vector basis of thencentered training design matrix.
+
+The resulting coordinates are independent of lambda and can therefore be reused when evaluating multiple regularization strengths.
+"""
+function _project(model::RidgeSVD{T}, X_test::AbstractMatrix) where {T}
+    size(X_test, 2) == model.p ||
+        throw(DimensionMismatch("model has $(model.p) features, X_test has $(size(X_test, 2))"))
+    
+    # center using the training means + express observations
+    return (Matrix{T}(X_test) .- model.xbar') * model.V # m × r
+end
+
+"""
+    _ridge_intervals(model, Z, lambda, alpha, chunk)
+
+Compute Jackknife+ prediction intervals using precomputed test-point projections and the SVD-based LOO quantities.
+
+Process test observations in chunks to bound temporary memory usage and retain matrix-based computations for efficiency.
+"""
+function _ridge_intervals(model::RidgeSVD{T}, Z::Matrix{T}, lambda::Real,
+                          alpha::Real, chunk::Int) where {T}
+    n, m = model.n, size(Z, 1)
+
+    # obtain signed LOO residuals + leverage-dependent weights for regularization strength
+    q = _loo_quantities(model, lambda)
+    R = abs.(q.w)
+
+    # full-data prediction at each test point
+    mu = model.ybar .+ Z * (q.d .* model.Uty)        
+    k_lower, k_upper = _quantile_indices(n, alpha)
+    inv_n = inv(T(n))
+
+    out = Matrix{T}(undef, m, 2)
+
+    # reusable buffers: one slot per training point
+    lower = Vector{T}(undef, n)                         
+    upper = Vector{T}(undef, n)
+
+    for idx in Iterators.partition(1:m, chunk)
+        # compute test-to-training smoother contributions for chunk
+        # slope contribution from training obs i to prediction at test obs c
+        A = model.U * (q.d .* Z[idx, :]')
+
+        for (c, j) in enumerate(idx)
+            @inbounds for i in 1:n
+                # recover LOO prediction at test point j using full-data prediction + LOO correction
+                center = mu[j] - q.w[i] * (inv_n + A[i, c]) # intercept contributes 1/n
+
+                # construct JK+ candidate bounds with thr absolute signed LOO residual
+                lower[i] = center - R[i]
+                upper[i] = center + R[i]
+            end
+
+            # extract only the required order statistics vs full sorting of bounds
+            out[j, 1] = k_lo >= 1 ? partialsort!(lower, k_lower) : T(-Inf)
+            out[j, 2] = k_hi <= n ? partialsort!(upper, k_upper) : T(Inf)
+        end
+    end
+
+    return out
+end
+
+"""
+    predict_intervals_ridge(model, X_test, lambda; alpha=0.1, chunk=64)
+
+Compute Jackknife+ prediction intervals for ridge regression at regularization strength `lambda`. Returns an `m × 2` matrix containing the lower + upper interval bounds for each `m` test observation.
+
+The implementation reuses the fitted SVD and computes exact LOO ridge quantities without explicitly refitting the model. Bounds are `Inf` when sample size `n` is too small for the requested miscoverage level `alpha`.
+
+Additional memory usage is `O(n × chunk)`, excluding the stored model and input matrices.
+"""
+function predict_intervals_ridge(model::RidgeSVD{T}, X_test::AbstractMatrix, lambda::Real;
+                                 alpha::Real = 0.1, chunk::Int = 64) where {T}
+    _check_alpha(alpha)
+    chunk > 0 || throw(ArgumentError("chunk must be > 0, got $chunk"))
+
+    Z = _project(model, X_test)
+
+    return _ridge_intervals(model, _project(model, X_test), lambda, alpha, chunk)
+end

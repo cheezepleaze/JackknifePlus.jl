@@ -75,8 +75,8 @@ end
 @testset "Ridge reference implementation" begin
     Random.seed!(28)
     # mean != 0 for X and y to expose centering errors
-    X  = randn(28, 3) .+ 5
-    y  = X * [1.0, -2.0, 0.5] .+ 10 .+ randn(28)
+    X = randn(28, 3) .+ 5
+    y = X * [1.0, -2.0, 0.5] .+ 10 .+ randn(28)
     Xt = randn(6, 3) .+ 5
 
     # when lambda = 0, ridge + free intercept reduces to plain OLS + intercept
@@ -125,7 +125,7 @@ end
 
     # at lambda == 0: RidgeSVD agree with OLS 
     ols = fit_jackknife_plus(X, y)
-    q0  = JackknifePlus._loo_quantities(model, 0.0)
+    q0 = JackknifePlus._loo_quantities(model, 0.0)
 
     @test isapprox(q0.h, ols.leverage)
     @test isapprox(q0.w, ols.weighted_errors)
@@ -133,4 +133,52 @@ end
     # reject negative regularization + mismatched training dims
     @test_throws ArgumentError JackknifePlus._loo_quantities(model, -1.0)
     @test_throws DimensionMismatch fit_ridge_svd(X, y[1:10])
+end
+
+@testset "Ridge intervals: fast SVD vs naive refit" begin
+    Random.seed!(28)
+
+    X = randn(50, 4) .+ 3
+    y = X * [1.0, -2.0, 0.5, 0.0] .+ 10 .+ randn(50)
+    Xt = randn(7, 4) .+ 3
+
+    model = fit_ridge_svd(X, y)
+    close(a, b) = isapprox(a, b; rtol = 1e-8, atol = 1e-10)
+
+    # verify that SVD-based implementation reproduces reference intervals across regularization strengths
+    for lambda in (0.1, 1.0, 10.0, 100.0)
+        @test close(
+            predict_intervals_ridge(model, Xt, lambda), 
+            predict_naive_ridge(X, y, Xt, lambda)
+        )
+    end
+
+    # lambda == 0: ridge reduces to OLS
+    @test close(
+        predict_intervals_ridge(model, Xt, 0.0),
+        predict_intervals(fit_jackknife_plus(X, y), Xt)
+    )
+
+    # verify that ridge remains usable when p > n OLS JK+ implementation cannot run
+    Xw, yw, Xwt = randn(20, 30), randn(20), randn(4, 30)
+
+    @test close(
+        predict_intervals_ridge(fit_ridge_svd(Xw, yw), Xwt, 1.0; alpha = 0.2),
+        predict_naive_ridge(Xw, yw, Xwt, 1.0; alpha = 0.2)
+    )
+    @test_throws ArgumentError predict_intervals_ridge(fit_ridge_svd(Xw, yw), Xwt, 0.0)
+
+    # chunk sizing must not change the answer
+    @test predict_intervals_ridge(model, Xt, 1.0; chunk = 2) == predict_intervals_ridge(model, Xt, 1.0; chunk = 64)
+
+    # small n gives infinite bounds when miscoverage needs out-of-range order statistics
+    ms = fit_ridge_svd(randn(8, 2), randn(8))
+    @test all(isinf, predict_intervals_ridge(ms, randn(3, 2), 1.0))
+
+    # preserve Float32 when fitting + predicting with Float32
+    m32 = fit_ridge_svd(Float32.(X), Float32.(y))
+    @test eltype(predict_intervals_ridge(m32, Float32.(Xt), 1)) == Float32
+
+    @test_throws ArgumentError predict_intervals_ridge(model, Xt, 1.0; alpha = 1.5)
+    @test_throws DimensionMismatch predict_intervals_ridge(model, randn(3, 5), 1.0)
 end

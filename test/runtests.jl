@@ -3,10 +3,7 @@ using Random
 using LinearAlgebra
 using Statistics
 
-if !@isdefined(JackknifePlus)
-    include("JackknifePlus.jl")
-end
-using .JackknifePlus
+using JackknifePlus
 
 @testset "Jackknife+ Exactness and Coverage Tests" begin
     Random.seed!(42)

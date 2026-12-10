@@ -468,3 +468,14 @@ At $p = 45$, OLS intervals are nearly three times as wide as Ridge. (The median 
 - **Scaling.** Ridge depends on the scale of each feature. Scale once using all the training data, which is a small approximation to the exact method. Each LOO fit would scale without its own held-out point.
 - **Choosing $\lambda$.** Picking the $\lambda$ with the narrowest intervals uses the training data twice. The coverage guarantee is exact for a $\lambda$ fixed in advance, and only approximate after tuning. That is why we report the whole path.
 - **Exchangeability.** As with plain Jackknife+, new points must look like the training points. The MSD experiment above shows what occurs if they do not match.
+
+## Environment
+```{julia}
+using Pkg
+Pkg.status
+```
+
+```{julia}
+using InteractiveUtils
+versioninfo()
+```

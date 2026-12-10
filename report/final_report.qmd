@@ -1,12 +1,14 @@
 ---
 title: "Jackknife+ Predictive Inference: Implementation & Benchmarking"
 author: Saulo Bosquez & Adrian Muli
-engine: Julia
+date: "2026-12-10"
+engine: julia
 julia:
-   exeflags: ["--project=.."]
+   exeflags: ["--project=."]
 format:
     html:
         embed-resources: true
+        toc: true
 echo: true
 editor:
     mode: source
@@ -22,15 +24,43 @@ This report presents the implementation, validation, and scaling benchmarks for 
 
 The analysis is structured around:
 
-1. **Closed-form rank-1 OLS LOO (`JackknifePlus.jl`):** Uses leverage scores $h_{ii}$ and Sherman-Morrison rank-1 updates to evaluate LOO residuals and intervals in $O(np^2 + p^3)$ rather than $O(n^2p^2)$ naive refitting.
-2. **Correctness & coverage verification:** Checks numerical equivalence against explicit LOO refitting and verifies empirical coverage against nominal $(1 - \alpha)$ and theoretical $(1 - 2\alpha)$ bounds.
-3. **Synthetic & `YearPredictionMSD` scaling:** Measures runtime scaling across sample sizes $n$ and evaluates predictive intervals and leverage behavior on `YearPredictionMSD`.
+1. **Closed-form Rank-1 OLS LOO (`JackknifePlus.jl`):** Uses leverage scores $h_{ii}$ and Sherman-Morrison rank-1 updates to evaluate LOO residuals and intervals in $O(np^2 + p^3)$ rather than $O(n^2p^2)$ naive refitting.
+2. **Correctness & Coverage Verification:** Checks numerical equivalence against explicit LOO refitting and verifies empirical coverage against nominal $(1 - \alpha)$ and theoretical $(1 - 2\alpha)$ bounds.
+3. **Synthetic & `YearPredictionMSD` Scaling:** Measures runtime scaling across sample sizes $n$ and evaluates predictive intervals and leverage behavior on `YearPredictionMSD`.
+4. **Ridge Regression Extension** with an SVD, so a whole grid of
+   penalties is cheap. This part goes beyond the original paper.
+
+The package code is in `src/`, and the tests are in `test/runtests.jl`. 
+
+Run tests with `julia --project=. test/runtests.jl`.
+
+## Background: Jackknife+ and the OLS Shortcut
+
+A prediction interval should contain a new outcome about 90% of the time. Classical intervals only do this if the model's assumptions hold. **Jackknife+** gets a guarantee from the data itself. If the new point is exchangeable with the training points, coverage is at least $1 - 2\alpha$ for any algorithm. Coverage is typically close to the nominal $1 - \alpha$.
+
+For each training point $i$, refit the model without it, then record how wrong that model is on point $i$ (the leave-one-out, or LOO, residual) and what it predicts at the new point. The interval is built from the spread of $n$ predictions, widened by the LOO residuals.
+
+**The cost.** Refitting $n$ times is slow: about $O(n^2 p^2)$ for least squares with $p$ features.
+
+**The shortcut for OLS.** For least squares, the LOO residual follows from the full fit alone:
+
+$$
+\text{LOO residual}_i = \frac{e_i}{1 - h_{ii}}
+$$
+
+where $e_i$ is the ordinary residual and $h_{ii}$ is the leverage, a number between 0 and 1 that measures how strongly point $i$ pulls the fit toward itself. 
+
+The LOO prediction at a new point follows the same way. This is a consequence of the Sherman-Morrison formula, which describes how a matrix inverse changes when one row of data is removed. This uses the resulting closed form, so no refitting or explicit updating is needed. Cost drops to about $O(np^2 + p^3)$ to fit + work per test point.
+
+Intervals use order statistics of the $n$ candidate bounds: the $\lfloor \alpha(n+1) \rfloor$-th smallest lower candidate and the $\lceil (1-\alpha)(n+1) \rceil$-th smallest upper candidate. If $n$ is too small for the chosen $\alpha$, the theory says the bound is infinite and the package returns `Inf`.
 
 ---
 
-## 1. Load Core Module
+## Setup
 
 ```{julia}
+#| label: setup
+
 using BenchmarkTools
 using CSV
 using DataFrames
@@ -41,19 +71,18 @@ using Statistics
 using Test
 
 # bring in JK+
-if !@isdefined(JackknifePlus)
-    include(joinpath(@__DIR__, "..", "src", "JackknifePlus.jl"))
-end
-using .JackknifePlus
+using JackknifePlus
 
 Random.seed!(28)
-
-include(joinpath(@__DIR__, "Test.jl"))
 
 println("JackknifePlus module and test suite loaded successfully.")
 ```
 
+## Computational Scaling (Synthetic Data)
+
 ```{julia}
+#| label: fig-scaling
+#| fig-cap: "Runtime against training sample size (both axes log scale). The naive method gets slower faster than the shortcut."
 # Collect benchmark results across sample sizes
 ns = [50, 100, 200, 400, 800]
 p, m = 5, 20
@@ -96,7 +125,11 @@ plot!(ns, times_fast,
 )
 ```
 
+## Coverage Verification (Synthetic Data)
+
 ```{julia}
+#| label: fig-coverage
+#| fig-cap: "Observed coverage against the nominal level. Points should sit near the dashed line and well above the dotted worst-case floor."
 alphas = [0.05, 0.10, 0.15, 0.20, 0.25, 0.30]
 emp_covs = Float64[]
 
@@ -132,16 +165,37 @@ plot!(1.0 .- alphas, 1.0 .- alphas, label = "Nominal Target (1 - α)", linestyle
 plot!(1.0 .- alphas, 1.0 .- 2.0 .* alphas, label = "Theoretical Floor (1 - 2α)", linestyle = :dot, color = :red, linewidth = 2)
 ```
 
-```{julia}
-include("benchmark_msd.jl")
-```
+## Real Data: YearPredictionMSD
 
 ```{julia}
+#| label: msd-load
+results_dir = joinpath(@__DIR__, "results")
+
+scaling_path  = joinpath(results_dir, "msd_scaling.csv")
+interval_path = joinpath(results_dir, "msd_intervals_sample.csv")
+leverage_path = joinpath(results_dir, "msd_leverage_sample.csv")
+
+if !(isfile(scaling_path) && isfile(interval_path) && isfile(leverage_path))
+    include(joinpath(@__DIR__, "benchmark_msd.jl"))
+end
+
+msd_scaling  = CSV.read(scaling_path, DataFrame)
+msd_scaling
+```
+
+### Example Intervals
+
+```{julia}
+#| label: fig-msd-intervals
+#| fig-cap: "90% Jackknife+ intervals for a sample of test songs. Green: true year inside the interval. Red: outside."
+
 # Take first 60 test points from YearPredictionMSD evaluation
-k = 60
-y_sub = y_test_sub[1:k]
-low_sub = intervals[1:k, 1]
-high_sub = intervals[1:k, 2]
+msd_interval = CSV.read(joinpath(@__DIR__, "results", "msd_intervals_sample.csv"), DataFrame)
+
+k = nrow(msd_interval)
+y_sub = msd_interval.y_test
+low_sub = msd_interval.lower
+high_sub = msd_interval.upper
 mid_sub = (low_sub .+ high_sub) ./ 2.0
 
 # Identify points inside vs outside the interval
@@ -165,14 +219,19 @@ scatter!(p_intervals, findall(inside), y_sub[inside], color = :green, markersize
 scatter!(p_intervals, findall(.!inside), y_sub[.!inside], color = :red, marker = :xcross, markersize = 6, label = "Missed (Out of Interval)")
 ```
 
+### Leverage and leave-one-out error
+
+Leverage is how strongly a training point pulls the fit toward itself. The plot
+shows whether high-leverage songs also have larger leave-one-out errors.
+
 ```{julia}
-# Recompute leverage scores from fitted MSD model
-h_scores = [dot(view(model.X_train, i, :), model.XtX_inv * view(model.X_train, i, :)) for i in 1:model.n]
+#| label: fig-msd-leverage
+#| fig-cap: "Leverage against absolute leave-one-out residual for a random sample of 2,000 training songs."
 
 # Sample 2,000 points for a clean scatter plot
-sample_idx = rand(1:model.n, 2000)
+msd_leverage = CSV.read(leverage_path, DataFrame)
 
-scatter(h_scores[sample_idx], model.residuals_loo[sample_idx],
+scatter(msd_leverage.leverage, msd_leverage.abs_loo_residual,
     alpha = 0.35,
     markersize = 3,
     color = :purple,
@@ -185,15 +244,15 @@ scatter(h_scores[sample_idx], model.residuals_loo[sample_idx],
 
 -----
 
-### Extension: Jackknife+ for ridge regression
+## Extension: Jackknife+ for Ridge Regression
 
-#### Why Ridge?
+### Why Ridge?
 
 Ordinary least squares breaks down when the number of features $p$ approaches the number of observations $n$. Ridge regression fixes that by shrinking the coefficients controlled by $\lambda$ to stabilize the fit. 
 
-In practice, Ridge is fit across a grid of $\lambda$ values. For naive Jackknife+ implementation, this appears expensive with each $\lambda$ needing $n$ leave-one-out (LOO) fits. By exploiting linear-smoother structure and matrix algebra, the entire regularization path can be evaluated without refitting $n$ models per $\lambda$.
+Ridge is fit across a grid of $\lambda$ values. For naive Jackknife+ implementation, this appears expensive with each $\lambda$ needing $n$ leave-one-out (LOO) fits. By exploiting linear-smoother structure and matrix algebra, the entire regularization path can be evaluated without refitting $n$ models per $\lambda$.
 
-#### Leave-One-Out Shortcut
+### Leave-One-Out Shortcut
 
 Leave-one-out (LOO) asks what the model would predict for training point *i* if it never saw point *i*. For Ridge, these quantities can be computed directly from the full-sample fit with the following:
 
@@ -211,7 +270,7 @@ $$
 
 Our OLS implementation in `JackknifePlus.jl` uses this same rank-1 relationship. The Ridge extension adapts it to penalized estimates.
 
-#### Evaluating a $\lambda$ Grid from 1 SVD
+### Evaluating a $\lambda$ Grid from 1 SVD
 
 To avoid recomputing matrix factorizations for every candidate penalty, a singular value decomposition (SVD) of the centered data $X_c = U S V^\top$ is taken. Ridge then reduces to adjusting each singular value $s_k$ by a shrink factor that is dependent on $\lambda$:
 
@@ -227,13 +286,13 @@ $$
 
 The SVD is computed once. Changing $\lambda$ only changes the cheap $f_k$ values vs. refactoring the design matrix per penalty.
 
-#### Intercept Handling
+### Intercept Handling
 
 In standard Ridge regression, the intercept is part of the model but is left unpenalized and *not* shrunk. Centering `X` and `y` with their means decouples the intercept from the slopes. The $1/n$ term in $h_i(\lambda)$ is the intercept contribution. 
 
 Penalizing the intercept or leaving out the $1/n$ term would give a different model entirely and the shortcut would no longer match true LOO fits. To verify implementation, the test suite `Test.jl` checks the SVD shortcut vs. an explicit naive reference `predict_naive_ridge` that re-centers and re-fits per hold-out.
 
-#### Experiment 1: Coverage & Width Across $\lambda$
+### Experiment 1: Coverage & Width Across $\lambda$
 
 We simulate data with 60 observations and 40 features, so ordinary least
 squares would struggle. For each `lambda` on a grid we build 90% intervals on fresh
@@ -293,7 +352,7 @@ Coverage sits near the 90% target for every $\lambda$ since the guarantee is ind
 
 Observed coverage stays close to the 90% target across all tested penalties (ranging from $0.892$ to $0.901$, well above the 80% floor), while mean interval width bottoms out near $\lambda = 7.2$ at $4.91$ before widening at very small ($\lambda = 0.01$, width $6.08$) or very large ($\lambda = 1000$, width $7.85$) penalties.
 
-#### Experiment 2: Shortcut Runtime Improvement
+### Experiment 2: Shortcut Runtime Improvement
 
 We compare two ways to get intervals for a grid of `L` penalty values:
 
@@ -303,6 +362,8 @@ We compare two ways to get intervals for a grid of `L` penalty values:
 Timings use `@belapsed`: the code is run multiple times, keeping the best result. This ensures that compile time overhead does not distort the comparison.
 
 ```{julia}
+#| label: ridge-timing
+
 Random.seed!(28)
 
 n, p, m = 150, 20, 30
@@ -354,11 +415,13 @@ plot!(Ls, t_fast, marker = :diamond, label = "Shortcut (one SVD)")
 
 Across the grid, the SVD path shortcut runs ~40x faster for a single penalty (~0.000241s vs. ~0.00923s at $L = 1$) and reaches ~60x faster at $L = 40$ (~0.00408s vs. ~0.262s). Regardless of exact quantification of speedup improvements, *Figure 2* shows significant speedup in the shortcut vs. the naive implementations.
 
-#### Experiment 3: Features >>> Observations
+### Experiment 3: Features >>> Observations
 
 With 50 observations, we increase the number of features toward 50. OLS Jackknife+ gets unstable as features approach observations and leverage scores approach 1, while Ridge keeps working. Set $\lambda$ = 10 *before* looking at results, so it isn't getting tuned based on the outcome.
 
 ```{julia}
+#| label: ols-vs-ridge
+
 function compare_ols_ridge(; n, p, m = 100, reps = 100, lambda = 10.0, alpha = 0.1, seed = 3)
     rng = MersenneTwister(seed)
     
@@ -400,7 +463,7 @@ Both methods maintain coverage near 90% across feature counts. OLS median interv
 
 At $p = 45$, OLS intervals are nearly three times as wide as Ridge. (The median width is used so a single extreme run does not dominate).
 
-#### Limits of Ridge Extension
+### Limits of Ridge Extension
 
 - **Scaling.** Ridge depends on the scale of each feature. Scale once using all the training data, which is a small approximation to the exact method. Each LOO fit would scale without its own held-out point.
 - **Choosing $\lambda$.** Picking the $\lambda$ with the narrowest intervals uses the training data twice. The coverage guarantee is exact for a $\lambda$ fixed in advance, and only approximate after tuning. That is why we report the whole path.

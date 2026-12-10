@@ -1,5 +1,3 @@
-using Pkg
-
 using HTTP
 using ZipFile
 using CSV
@@ -9,10 +7,7 @@ using LinearAlgebra
 using Statistics
 using BenchmarkTools
 
-if !@isdefined(JackknifePlus)
-    include(joinpath(@__DIR__, "..", "src", "JackknifePlus.jl"))
-end
-using .JackknifePlus
+using JackknifePlus
 
 Random.seed!(28)
 
@@ -24,9 +19,7 @@ println("YEARPREDICTIONMSD BENCHMARK FOR JACKKNIFE+")
 println("="^60)
 
 data_dir = joinpath(@__DIR__, "..", "data")
-results_dir = joinpath(@__DIR__, "results")
 mkpath(data_dir)
-mkpath(results_dir)
 
 local_zip_path = joinpath(data_dir, "YearPredictionMSD.txt.zip")
 local_txt_path = joinpath(data_dir, "YearPredictionMSD.txt")
@@ -198,6 +191,9 @@ println("  >> Speedup on N=1,000: $(round(speedup, digits = 1))x faster")
 println("  >> Estimated Naive Time for full N=463,715: ~$(round(est_full_naive_hours, digits = 1)) hours")
 
 # save lightweight metrics summary for direct reads to avoid benchmark reruns
+results_dir = joinpath(@__DIR__, "results")
+mkpath(results_dir)
+
 CSV.write(
     joinpath(results_dir, "msd_scaling.csv"),
     DataFrame(
@@ -213,5 +209,28 @@ CSV.write(
         t_fast_sec = [t_fast],
         speedup = [speedup],
         est_full_naive_hours = [est_full_naive_hours],
+    )
+)
+
+# save first 60 test points + intervals for the interval plot
+k_plot = min(60, eval_test_size)
+CSV.write(
+    joinpath(results_dir, "msd_intervals_sample.csv"),
+    DataFrame(
+        idx = 1:k_plot,
+        y_test = y_test_sub[1:k_plot],
+        lower = intervals[1:k_plot, 1],
+        upper = intervals[1:k_plot, 2],
+    ),
+)
+
+# save 2000 leverage + LOO residual points for the leverage scatter plot
+h_scores = [dot(view(model.X_train, i, :), model.XtX_inv * view(model.X_train, i, :)) for i in 1:model.n]
+sample_idx = rand(1:model.n, min(2000, model.n))
+CSV.write(
+    joinpath(results_dir, "msd_leverage_sample.csv"),
+    DataFrame(
+        leverage = h_scores[sample_idx],
+        abs_loo_residual = model.residuals_loo[sample_idx],
     ),
 )

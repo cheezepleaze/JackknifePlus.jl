@@ -64,17 +64,10 @@ Use `?function_name` in the Julia REPL for details.
 
 ## Notes
 
-- **The guarantee assumes exchangeable data**, meaning the new points look like
-  the training points. If the test data comes from a different source (for
-  example, different artists), coverage can drop below the target. The report
-  shows this on a real dataset.
-- **Ridge is not scale-invariant.** Put features on a common scale before
-  calling `fit_ridge_svd`. If you scale using the whole training set, that is a
-  small approximation to the exact method.
-- **Choosing `λ` from the same data** weakens the exact guarantee for that
-  choice. See the docstring of `predict_intervals_ridge_path`.
-- With very small `n` or `alpha`, a bound is `±Inf`. That is what the theory
-  requires, not a bug.
+- **The guarantee assumes exchangeable data**, meaning the new points look like the training points. If the test data comes from a different source (for example, different artists), coverage can drop below the target. The report shows this on a real dataset.
+- **Ridge is not scale-invariant.** Put features on a common scale before calling `fit_ridge_svd`. If you scale using the whole training set, that is a small approximation to the exact method.
+- **Choosing `$\lambda$` from the same data** weakens the exact guarantee for that choice. See the docstring of `predict_intervals_ridge_path`.
+- With very small $n$ or $\lambda$, a bound is `Inf`. That is what the theory requires, not a bug.
 
 ## Run the tests and the report
 
@@ -85,8 +78,7 @@ julia --project=. -e 'using Pkg; Pkg.develop(path=".."); Pkg.instantiate()'
 quarto preview final_report.qmd # builds and renders the report
 ```
 
-The report downloads the YearPredictionMSD dataset (about 200 MB) the first
-time it runs. The data is not stored in this repository.
+The report downloads the YearPredictionMSD dataset (about 200 MB) the first time it runs. The data is not stored in this repository.
 
 ## Layout
 

@@ -2,7 +2,6 @@ module JackknifePlus
 
 using LinearAlgebra
 using Statistics
-include("ridge.jl")
 
 export JackknifePlusOLS, fit_jackknife_plus, predict_intervals, predict_naive_loo, predict_naive_ridge, RidgeSVD, fit_ridge_svd, predict_intervals_ridge, predict_intervals_ridge_path
 
@@ -20,9 +19,14 @@ struct JackknifePlusOLS{T<:AbstractFloat}
     fit_intercept::Bool # track model intercept use
 end
 
-# Following function, fit_jackknife_plus, fits a fast OLS Jackknife+ estimator in O(np^2 + p^3)
-# time using closed-form rank-1 Sherman-Morrison updates
+# Fast OLS Jackknife+ fit in O(np^2 + p^3) using closed-form rank-1 Sherman-Morrison updates
+"""
+    fit_jackknife_plus(X, y; fit_intercept = true)
 
+Fit OLS and precompute everything needed for Jackknife+ intervals. 
+    
+Returns a `JackknifePlusOLS`. Needs `n` larger than the number of columns (including the intercept). Throws an `ArgumentError` if a leverage score is close to 1 since the leave-one-out fit is undefined.
+"""
 function fit_jackknife_plus(X::AbstractMatrix, y::AbstractVector;
                             fit_intercept::Bool = true)
     # compute T once + allow for non-float matrix
@@ -90,7 +94,8 @@ Peak extra memory is about `8 * n * chunk` bytes.
 """
 function predict_intervals(model::JackknifePlusOLS{T}, X_test::AbstractMatrix;
                            alpha::Real = 0.10, chunk::Int = 64) where {T<:AbstractFloat}
-    
+    _check_alpha(alpha)
+
     # guard chunk >= 1                       
     chunk >= 1 || throw(ArgumentError("chunk must be >= 1, got $chunk"))
     n = model.n
@@ -130,10 +135,18 @@ function predict_intervals(model::JackknifePlusOLS{T}, X_test::AbstractMatrix;
 end
 
 # Native O(n^2 * p^2) LOO refitting for testing and verification benchmarks
+"""
+    predict_naive_loo(X_train, y_train, X_test; alpha = 0.1, fit_intercept = true)
 
+Reference Jackknife+ that refits the model `n` times, O(n^2 p^2). It should match `predict_intervals` up to rounding error.
+
+For tests and benchmarks only. 
+"""
 function predict_naive_loo(X_train::AbstractMatrix, y_train::AbstractVector,
                            X_test::AbstractMatrix; alpha::Real = 0.10,
                            fit_intercept::Bool = true)
+    _check_alpha(alpha)
+    
     T = float(promote_type(eltype(X_train), eltype(y_train)))
     n = size(X_train, 1)
     m = size(X_test, 1)
@@ -168,5 +181,7 @@ function predict_naive_loo(X_train::AbstractMatrix, y_train::AbstractVector,
     
     return intervals
 end
+
+include("ridge.jl")
 
 end

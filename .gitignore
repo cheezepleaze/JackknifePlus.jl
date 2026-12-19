@@ -1,1 +1,15 @@
+*.html
+*.cache
+*.zip
+
+*.jl.cov
+
+.DS_Store
+
+Manifest.toml
+
 data/
+
+report/Manifest.toml
+report/fin_project_files/
+feedback.md

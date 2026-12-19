@@ -3,7 +3,7 @@ module JackknifePlus
 using LinearAlgebra
 using Statistics
 
-export JackknifePlusOLS, fit_jackknife_plus, predict_intervals, predict_naive_loo
+export JackknifePlusOLS, fit_jackknife_plus, predict_intervals, predict_naive_loo, predict_naive_ridge, RidgeSVD, fit_ridge_svd, predict_intervals_ridge, predict_intervals_ridge_path
 
 # Immutable container storing precomputed quantities for fast LOO inference.
 
@@ -19,9 +19,14 @@ struct JackknifePlusOLS{T<:AbstractFloat}
     fit_intercept::Bool # track model intercept use
 end
 
-# Following function, fit_jackknife_plus, fits a fast OLS Jackknife+ estimator in O(np^2 + p^3)
-# time using closed-form rank-1 Sherman-Morrison updates
+# Fast OLS Jackknife+ fit in O(np^2 + p^3) using closed-form rank-1 Sherman-Morrison updates
+"""
+    fit_jackknife_plus(X, y; fit_intercept = true)
 
+Fit OLS and precompute everything needed for Jackknife+ intervals. 
+    
+Returns a `JackknifePlusOLS`. Needs `n` larger than the number of columns (including the intercept). Throws an `ArgumentError` if a leverage score is close to 1 since the leave-one-out fit is undefined.
+"""
 function fit_jackknife_plus(X::AbstractMatrix, y::AbstractVector;
                             fit_intercept::Bool = true)
     # compute T once + allow for non-float matrix
@@ -68,61 +73,80 @@ end
 # order-statistic indices for both prediction fx - from Barber et al. (2021)
 function _quantile_indices(n::Int, alpha::Real)
     # guard against float-point error with 1e-9
-    k_lo = floor(Int, alpha * (n + 1) + 1e-9)
-    k_hi = ceil(Int, (1 - alpha) * (n + 1) - 1e-9) 
-    return k_lo, k_hi
+    k_lower = floor(Int, alpha * (n + 1) + 1e-9)
+    k_upper = ceil(Int, (1 - alpha) * (n + 1) - 1e-9) 
+    return k_lower, k_upper
 end
 
 # Following function, predict_intervals, calculates (1 - alpha) predicition intervals for X_test
 # via exact discrete quantiles of augmented LOO candidates
 
-function predict_intervals(model::JackknifePlusOLS{T}, X_test::AbstractMatrix;
-                           alpha::Real = 0.10) where {T<:AbstractFloat}
-    m = size(X_test, 1)
+"""
+    predict_intervals(model, X_test; alpha=0.1, chunk=64)
 
-    # Handle intercept mathcing training data
-    # use stored flag vs inferring the intercept from column count
-    # The inference would silently accept a test matrix with the wrong number of columns.
+Jackknife+ prediction intervals for each row of `X_test`.
+
+Returns an `m × 2` matrix of `[lower upper]`. A bound is `Inf` when `n` is too
+small for the requested `alpha` (required by theory).
+
+`chunk` sets how many test points are processed per matrix multiply.
+Peak extra memory is about `8 * n * chunk` bytes.
+"""
+function predict_intervals(model::JackknifePlusOLS{T}, X_test::AbstractMatrix;
+                           alpha::Real = 0.10, chunk::Int = 64) where {T<:AbstractFloat}
+    _check_alpha(alpha)
+
+    # guard chunk >= 1                       
+    chunk >= 1 || throw(ArgumentError("chunk must be >= 1, got $chunk"))
+    n = model.n
+    k_lower, k_upper = _quantile_indices(n, alpha)
+
+    # build test design matrix to match training design matrix layout
+    m = size(X_test, 1)
     X_eval = model.fit_intercept ? hcat(ones(T, m), Matrix{T}(X_test)) : Matrix{T}(X_test)
     size(X_eval, 2) == model.p || throw(DimensionMismatch("feature count mismatch"))
 
-    # Model prediction on test points
-    y_full_test = X_eval * model.beta
-
-    # A = X_eval * (X'X)^(-1) * X_train' => shape (m, n)
-    A = (X_eval * model.XtX_inv) * model.X_train'
-
-    # Compute LOO test predictions
-    # Matrix shape: (n_train, m_test)
-    W = model.weighted_errors
-    loo_preds = (ones(T, model.n) * y_full_test') .- (W .* A')
-
-    # Candidate intervals: shape (n_train, m_test)
-    lower_cands = loo_preds .- model.residuals_loo
-    upper_cands = loo_preds .+ model.residuals_loo
-
-    # Discrete quantile index selection (Barber et al. (2021))
-    k_lower, k_upper = _quantile_indices(model.n, alpha)
+    mu = X_eval * model.beta # full-data prediction at each test point (length m)
+    B  = X_eval * model.XtX_inv # m × p, so x_j'(X'X)⁻¹ is row j of B
 
     intervals = Matrix{T}(undef, m, 2)
+    # reusable buffers for n lower + upper candidates
+    lower = Vector{T}(undef, n) 
+    upper = Vector{T}(undef, n)
 
-    @inbounds for j in 1:m
-        sort!(view(lower_cands, :, j))
-        sort!(view(upper_cands, :, j))
-        # any index outside 1..n gives an infinite bound
-        # The old max(1, ...)/min(n, ...) clamps returned a finite interval that under-covers.
-        intervals[j, 1] = k_lower >= 1 ? lower_cands[k_lower, j] : T(-Inf)
-        intervals[j, 2] = k_upper <= model.n ? upper_cands[k_upper, j] : T(Inf)
+    for idx in Iterators.partition(1:m, chunk) # process test points in chunks
+        # compute chunk of test-point predictions with BLAS
+        A = model.X_train * B[idx, :]'
+
+        for (c, j) in enumerate(idx)
+            @inbounds for i in 1:n
+                # LOO prediction at x_j
+                center = mu[j] - model.weighted_errors[i] * A[i, c]
+                lower[i] = center - model.residuals_loo[i] # lower bound candidate
+                upper[i] = center + model.residuals_loo[i] # upper bound candidate
+            end
+
+            # partialsort! finds k-th smallest value in O(n) without full sort
+            intervals[j, 1] = k_lower >= 1 ? partialsort!(lower, k_lower) : T(-Inf)
+            intervals[j, 2] = k_upper <= n ? partialsort!(upper, k_upper) : T(Inf)
+        end
     end
-
     return intervals
 end
 
 # Native O(n^2 * p^2) LOO refitting for testing and verification benchmarks
+"""
+    predict_naive_loo(X_train, y_train, X_test; alpha = 0.1, fit_intercept = true)
 
+Reference Jackknife+ that refits the model `n` times, O(n^2 p^2). It should match `predict_intervals` up to rounding error.
+
+For tests and benchmarks only. 
+"""
 function predict_naive_loo(X_train::AbstractMatrix, y_train::AbstractVector,
                            X_test::AbstractMatrix; alpha::Real = 0.10,
                            fit_intercept::Bool = true)
+    _check_alpha(alpha)
+    
     T = float(promote_type(eltype(X_train), eltype(y_train)))
     n = size(X_train, 1)
     m = size(X_test, 1)
@@ -149,18 +173,15 @@ function predict_naive_loo(X_train::AbstractMatrix, y_train::AbstractVector,
     # use the corrected indices
     k_lower, k_upper = _quantile_indices(n, alpha)
     intervals = Matrix{T}(undef, m, 2)
+
     for j in 1:m
         intervals[j, 1] = k_lower >= 1 ? sort(lower_cands[:, j])[k_lower] : T(-Inf)
         intervals[j, 2] = k_upper <= n ? sort(upper_cands[:, j])[k_upper] : T(Inf)
     end
-    return intervals
-
-    intervals = zeros(m, 2)
-    for j in 1:m
-        intervals[j, 1] = sort(lower_cands[:, j])[k_lower]
-        intervals[j, 2] = sort(upper_cands[:, j])[k_upper]
-    end
+    
     return intervals
 end
+
+include("ridge.jl")
 
 end

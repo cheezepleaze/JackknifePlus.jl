@@ -2,7 +2,7 @@ using BenchmarkTools
 using Random
 
 if !@isdefined(JackknifePlus)
-    include("../src/JackknifePlus.jl")
+    include("JackknifePlus.jl")
 end
 using .JackknifePlus
 
